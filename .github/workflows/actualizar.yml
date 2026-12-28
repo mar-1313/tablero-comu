@@ -1,0 +1,33 @@
+name: Actualizar tablero
+
+on:
+  schedule:
+    - cron: "17 12 * * 1" # lunes 9:17 de Argentina
+  workflow_dispatch:
+
+concurrency:
+  group: actualizar-tablero
+
+jobs:
+  datos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Traer datos
+        env:
+          META_TOKEN: ${{ secrets.META_TOKEN }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+        run: python3 scripts/actualizar.py
+      - name: Guardar cambios
+        if: ${{ !cancelled() }}
+        run: |
+          git add -- *-data.json *-history.jsonl
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Datos del tablero al $(TZ=America/Argentina/Buenos_Aires date +%d/%m/%Y)"
+          git push
