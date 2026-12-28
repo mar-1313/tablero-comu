@@ -308,7 +308,7 @@
     <div id="mejoras-content"></div>
   </section>
 
-  <div class="foot">Instagram y Email se actualizan en vivo vía Windsor.ai y Brevo cada vez que abrís el panel · Facebook, Google Business Profile, el canal de WhatsApp y LinkedIn no tienen API pública gratuita, así que una tarea programada los revisa todos los lunes y guarda los números acá. Pulsá <b>Recargar</b> en cada pestaña para traer datos nuevos.</div>
+  <div class="foot">Facebook, Instagram y Email se actualizan solos los lunes · Google Business, WhatsApp y LinkedIn se cargan aparte: mirá la fecha en cada pestaña.</div>
 </div>
 
 <script>
@@ -336,6 +336,18 @@ async function callMcp(tool, args){
 async function fetchIg(args){
   const p = await callMcp(IG_TOOL, args);
   return Array.isArray(p) ? p : (p.result ?? []);
+}
+// Adentro de Claude los datos son en vivo; afuera se leen los archivos que GitHub actualiza cada lunes.
+const enVivo = () => !!(window.cowork && window.cowork.callMcpTool);
+async function leerGuardado(path){
+  const r = await fetch(path, {cache:'no-store'}).catch(()=>null);
+  if(!r || !r.ok) throw new Error('Todavía no hay datos guardados: falta la primera actualización automática.');
+  return r.json();
+}
+function avisoViejo(d){
+  const dias = d.updated ? Math.floor((Date.now() - new Date(d.updated+'T12:00:00'))/864e5) : null;
+  if(!d.stale && (dias==null || dias<=10)) return '';
+  return `<div class="card callout" style="border-left-color:#dc2626;margin-bottom:14px"><div class="body"><b>Datos viejos.</b> ${d.stale && d.period ? 'Corresponden a '+esc(d.period)+'.' : 'La última carga fue hace '+dias+' días.'}</div></div>`;
 }
 function deltaHTML(cur, prev, label){
   if(prev===0 || prev==null){ return `<span class="delta flat">— s/comparación</span>`; }
@@ -453,13 +465,21 @@ async function loadInstagram(range){
   content.innerHTML = '<div class="loading">Cargando datos de Instagram…</div>';
   try{
     const days = {last_7d:7, last_14d:14, last_30d:30, last_90d:90}[range] || 14;
-    const [daily, profile, media, genAge, cities] = await Promise.all([
+    let daily, profile, media, genAge, cities, guardado = null;
+    if(enVivo()){
+    [daily, profile, media, genAge, cities] = await Promise.all([
       fetchIg({connector:'instagram', fields:['date','reach','views','accounts_engaged','total_interactions','likes','comments','saves','shares','follower_count'], date_preset:range}),
       fetchIg({connector:'instagram', fields:['username','followers_count','media_count']}),
       fetchIg({connector:'instagram', fields:['timestamp','media_caption','media_type','media_permalink','media_reach','media_engagement','media_like_count','media_comments_count','media_saved','media_shares','media_views'], date_preset:(days<=30?'last_30d':range)}),
       fetchIg({connector:'instagram', fields:['audience_gender_age_name','audience_gender_age_size']}),
       fetchIg({connector:'instagram', fields:['city','audience_city_size']})
     ]);
+    } else {
+      guardado = await leerGuardado('./instagram-data.json');
+      const desde = new Date(Date.now()-days*864e5).toISOString().slice(0,10);
+      daily = guardado.daily.filter(d=>d.date>=desde);
+      profile = [guardado.profile]; media = guardado.media; genAge = guardado.genAge; cities = guardado.cities;
+    }
 
     const all = daily.slice().filter(d=>d.date).sort((a,b)=>a.date<b.date?-1:1);
     const half = Math.ceil(all.length/2);
@@ -541,6 +561,7 @@ async function loadInstagram(range){
     const cleanCity = s => (s||'').replace(/\?\?/g,'á').split(',')[0];
 
     content.innerHTML = `
+      ${guardado ? avisoViejo(guardado)+`<div class="note" style="margin-bottom:14px">Actualizado el ${esc(guardado.updated)} · fuente: ${esc(guardado.source)}.</div>` : ''}
       <div class="grid kpis">
         ${kpis.map(k=>`<div class="card kpi"><div class="label">${k.label}</div><div class="val">${k.val}</div>${k.delta}</div>`).join('')}
       </div>
@@ -645,12 +666,17 @@ let emailChart;
 async function loadEmail(limit){
   const content = document.getElementById('email-content');
   content.innerHTML = '<div class="loading">Cargando campañas de Brevo…</div>';
-  let camps=[], lists=[];
+  let camps=[], lists=[], guardado=null;
   try {
+    if(enVivo()){
     const c = await callMcp(EM_CAMP_TOOL, { status:'sent', statistics:'globalStats', limit:limit, excludeHtmlContent:true, sort:'desc' });
     camps = c.campaigns || [];
     const l = await callMcp(EM_LISTS_TOOL, { limit:50 });
     lists = l.lists || [];
+    } else {
+      guardado = await leerGuardado('./email-data.json');
+      camps = guardado.campaigns.slice(0, limit);
+    }
   } catch(e){
     content.innerHTML = `<div class="error">No se pudieron cargar los datos de Brevo.<br><span style="font-size:12px">${esc(e.message||String(e))}</span></div>`;
     emailSummary = {error:true};
@@ -662,7 +688,7 @@ async function loadEmail(limit){
   const totDeliv = camps.reduce((a,c)=> a + (g(c).delivered||0), 0);
   const totViews = camps.reduce((a,c)=> a + (g(c).uniqueViews||0), 0);
   const avgOpen = totDeliv ? (totViews/totDeliv*100) : 0;
-  const totSubs = lists.reduce((a,l)=> a + (l.uniqueSubscribers||0), 0);
+  const totSubs = guardado ? guardado.subscribers_total : lists.reduce((a,l)=> a + (l.uniqueSubscribers||0), 0);
 
   const recent = sent.slice(0,10).reverse();
   const labels = recent.map(c=> (c.name||c.subject||'—').slice(0,22));
@@ -676,6 +702,7 @@ async function loadEmail(limit){
   }).join('');
 
   content.innerHTML = `
+    ${guardado ? avisoViejo(guardado)+`<div class="note" style="margin-bottom:14px">Actualizado el ${esc(guardado.updated)} · fuente: ${esc(guardado.source)}.</div>` : ''}
     <div class="grid kpis k4">
       <div class="card kpi"><div class="label">Campañas enviadas</div><div class="val">${fmt(sent.length)}</div></div>
       <div class="card kpi"><div class="label">Emails entregados</div><div class="val">${fmt(totDeliv)}</div></div>
@@ -688,11 +715,11 @@ async function loadEmail(limit){
       <table><thead><tr><th>Fecha</th><th>Campaña</th><th class="num">Entregados</th><th class="num">Apertura</th><th class="num">Clics</th><th class="num">Bajas</th></tr></thead>
       <tbody>${rowsHtml || '<tr><td colspan="6" class="skel">Sin campañas enviadas.</td></tr>'}</tbody></table>
     </div>
-    <div class="section-title">Listas de contactos</div>
+    ${guardado ? '' : `<div class="section-title">Listas de contactos</div>
     <div class="card">
       <table><thead><tr><th>Lista</th><th class="num">Suscriptores</th></tr></thead>
       <tbody>${lists.filter(l=>l.uniqueSubscribers>0).sort((a,b)=>b.uniqueSubscribers-a.uniqueSubscribers).map(l=>`<tr><td>${esc(l.name)}</td><td class="num">${fmt(l.uniqueSubscribers)}</td></tr>`).join('') || '<tr><td colspan="2" class="skel">Sin listas.</td></tr>'}</tbody></table>
-    </div>`;
+    </div>`}`;
 
   if(emailChart) emailChart.destroy();
   emailChart = new Chart(document.getElementById('em-chart'), { type:'bar',
@@ -746,15 +773,16 @@ async function renderGbp(){
         <h2>${esc(loc.name)}</h2>
         <div class="sub" style="margin-top:-8px;margin-bottom:4px">${esc(loc.address)}</div>
         <div class="gbp-stat">
-          <div class="item"><div class="l">Interacciones</div><div class="v" style="color:var(--ink)">${fmt(loc.interactions)}</div></div>
-          <div class="item"><div class="l">Vistas último mes</div><div class="v" style="color:var(--ink)">${fmt(loc.views_month)}</div></div>
+          <div class="item"><div class="l">${loc.interactions!=null?'Interacciones':'Interacciones (acumulado)'}</div><div class="v" style="color:var(--ink)">${fmt(loc.interactions ?? loc.interactions_6m)}</div></div>
+          <div class="item"><div class="l">Vistas último mes</div><div class="v" style="color:var(--ink)">${fmt(loc.views_month ?? loc.views_last_month)}</div></div>
           <div class="item"><div class="l">Calificación</div><div class="v" style="color:var(--ink)">${loc.rating!=null?loc.rating.toFixed(1)+' ★':'—'}</div></div>
           <div class="item"><div class="l">Reseñas totales</div><div class="v" style="color:var(--ink)">${fmt(loc.reviews_total)}</div></div>
         </div>
         ${loc.new_reviews!=null ? `<div class="note" style="margin-top:10px">+${fmt(loc.new_reviews)} opiniones nuevas</div>` : ''}
       </div>`;
     el.innerHTML = `
-      <div class="note" style="margin-bottom:14px">Actualizado automáticamente el ${esc(d.updated||'—')} · fuente: ${esc(d.source||'business.google.com')}.</div>
+      ${avisoViejo(d)}
+      <div class="note" style="margin-bottom:14px">Actualizado el ${esc(d.updated||'—')} · fuente: ${esc(d.source||'business.google.com')}.</div>
       <div class="grid gbp-cards">${(d.locations||[]).map(locCard).join('')}</div>
       <div class="card callout"><div class="body"><b>Se actualiza sola.</b> La tarea programada <code>osrja-gbp-dashboard-refresh</code> corre todos los lunes y refresca estos números.</div></div>
     `;
@@ -765,8 +793,8 @@ async function renderGbp(){
   if(hist.length>=2){
     el.insertAdjacentHTML('beforeend', trendCardHTML('gbp-trend', `${hist.length} semanas registradas desde que se activó el historial (20 jul 2026). Suma de las 2 sedes.`, monthlyAgg(hist)));
     renderTrendChart('gbp-trend', hist, [
-      {label:'Vistas mensuales (ambas sedes)', get:p=>sum(p.locations||[], 'views_month'), color:'#1d4ed8'},
-      {label:'Interacciones (ambas sedes)', get:p=>sum(p.locations||[], 'interactions'), color:'#0f9d6b'},
+      {label:'Vistas mensuales (ambas sedes)', get:p=>(p.locations||[]).some(l=>l.views_month!=null) ? sum(p.locations,'views_month') : null, color:'#1d4ed8'},
+      {label:'Interacciones (ambas sedes)', get:p=>(p.locations||[]).some(l=>l.interactions!=null) ? sum(p.locations,'interactions') : null, color:'#0f9d6b'},
     ]);
     el.insertAdjacentHTML('beforeend', trendCardHTML('gbp-trend-rating', 'Calificación (★) por sede — mismo historial semanal.', monthlyAgg(hist)));
     renderTrendChart('gbp-trend-rating', hist, [
@@ -802,7 +830,8 @@ async function renderFacebook(){
       return `<div class="card kpi"><div class="label">${label}</div><div class="val">${val}</div>${dl}</div>`;
     };
     el.innerHTML = `
-      <div class="note" style="margin-bottom:14px">Actualizado automáticamente el ${esc(d.updated||'—')} · ${esc(d.period||'')} · fuente: Meta Business Suite (sin API paga).</div>
+      ${avisoViejo(d)}
+      <div class="note" style="margin-bottom:14px">Actualizado el ${esc(d.updated||'—')} · ${esc(d.period||'')} · fuente: ${esc(d.method==='api' ? d.source : 'Meta Business Suite')}.</div>
       <div class="grid kpis k4">
         ${kpi('Visualizaciones', fmt(d.views), d.views_delta_pct)}
         ${kpi('Seguidores nuevos', '+'+fmt(d.followers_gained), d.followers_gained_delta_pct)}
@@ -859,7 +888,8 @@ async function renderWhatsapp(){
   try{
     const d = await loadJsonWithFallback('./whatsapp-data.json', 'whatsapp-inline-data');
     el.innerHTML = `
-      <div class="note" style="margin-bottom:14px">Actualizado automáticamente el ${esc(d.updated||'—')} · fuente: página pública del canal (sin login).</div>
+      ${avisoViejo(d)}
+      <div class="note" style="margin-bottom:14px">Actualizado el ${esc(d.updated||'—')} · fuente: página pública del canal (sin login).</div>
       <div class="grid two">
         <div class="card">
           <h2>${esc(d.name||'Canal de WhatsApp · OSRJA')}</h2>
@@ -934,7 +964,8 @@ async function renderLinkedin(){
       </div>
     `;
     el.innerHTML = `
-      <div class="note" style="margin-bottom:14px">Actualizado automáticamente el ${esc(d.updated||'—')}${d.period?(' · '+esc(d.period)):''} · fuente: ${esc(d.source_followers||'linkedin.com')}.</div>
+      ${avisoViejo(d)}
+      <div class="note" style="margin-bottom:14px">Actualizado el ${esc(d.updated||'—')}${d.period?(' · '+esc(d.period)):''} · fuente: ${esc(d.source_followers||'linkedin.com')}.</div>
       <div class="grid kpis k3">
         ${kpi('Seguidores', fmt(d.followers_total))}
         ${kpi('Nuevos (semana)', d.followers_gained_week!=null ? '+'+fmt(d.followers_gained_week) : '—')}
@@ -981,7 +1012,7 @@ function renderResumen(){
        <div class="card kpi"><div class="label">Email · Suscriptores</div><div class="val">${fmt(emailSummary.totSubs)}</div></div>`;
 
   const fbBlock = fb
-    ? `<div class="card kpi"><div class="label">Facebook · Visualizaciones</div><div class="val">${fmt(fb.views)}</div><span class="delta ${fb.views_delta_pct>0.5?'up':(fb.views_delta_pct<-0.5?'down':'flat')}">${fb.views_delta_pct>0.5?'▲':(fb.views_delta_pct<-0.5?'▼':'■')} ${Math.abs(fb.views_delta_pct||0).toFixed(1)}%</span></div>
+    ? `<div class="card kpi"><div class="label">Facebook · Visualizaciones</div><div class="val">${fmt(fb.views)}</div><span class="delta ${fb.views_delta_pct>0.5?'up':(fb.views_delta_pct<-0.5?'down':'flat')}">${fb.views_delta_pct==null?'— s/comparación':(fb.views_delta_pct>0.5?'▲':(fb.views_delta_pct<-0.5?'▼':'■'))+' '+Math.abs(fb.views_delta_pct).toFixed(1)+'%'}</span></div>
        <div class="card kpi"><div class="label">Facebook · Interacciones</div><div class="val">${fmt(fb.interactions)}</div><span class="delta flat">últimos 28 días</span></div>`
     : `<div class="card kpi"><div class="label">Facebook</div><div class="val" style="font-size:14px;color:var(--muted)">Sin datos todavía</div></div>`;
 
@@ -1064,14 +1095,12 @@ async function renderMejoras(){
     <div class="note" style="margin-bottom:16px">Recomendaciones basadas en los datos reales más recientes de cada canal (no son genéricas). Se actualizan cada vez que abrís esta pestaña, así que a medida que las tareas semanales traigan números nuevos, el análisis va a reflejarlos.</div>
 
     ${card('Instagram · @osrjaoficial', 'Prioridad media', '#1d4ed8', `
-      Bloqueado ahora mismo: <b>Windsor.ai</b> (la fuente de datos reales de Instagram) devuelve un error de plan Free porque quedaron 2 fuentes conectadas (<code>instagram</code> + <code>instagram_public</code>) cuando el plan solo permite 1 — hay que desconectar <code>instagram_public</code> en <a href="https://onboard.windsor.ai/app/pricing" target="_blank" rel="noopener">onboard.windsor.ai</a> (o resolverlo vía la integración de Coupler.io que se está reconectando) para que vuelva a traer datos en vivo.<br><br>
-      Una vez destrabado: la audiencia histórica es mayormente mujeres 35–54 años con baja frecuencia de publicación como cuello de botella — subir la cadencia (2-3 posts/semana) y priorizar Reels (mayor alcance orgánico que imagen estática) debería mover más la aguja que cualquier otro ajuste en este canal.
+      La audiencia histórica es mayormente mujeres 35–54 años con baja frecuencia de publicación como cuello de botella — subir la cadencia (2-3 posts/semana) y priorizar Reels (mayor alcance orgánico que imagen estática) debería mover más la aguja que cualquier otro ajuste en este canal.
     `)}
 
     ${card('Facebook (orgánico)', fb ? 'Datos al '+esc(fb.updated) : 'Sin datos', '#0f9d6b', fb ? `
-      Vistas ${fmt(fb.views)} (${fb.views_delta_pct>0?'+':''}${fb.views_delta_pct}%) y visitas a la página ${fmt(fb.page_visits)} vienen creciendo, pero <b>las interacciones reales son muy pocas (${fmt(fb.interactions)})</b> — el crecimiento en alcance no se está traduciendo en gente que comenta, comparte o reacciona.<br><br>
-      <b>Acción concreta:</b> sumar 1-2 posts/semana con formato de pregunta o encuesta (que piden respuesta activa, no solo scroll) y probar contenido en video corto — los ${fmt(fb.video_3s_views)} views de 3s ya vienen con +${fb.video_3s_views_delta_pct}%, es la métrica que mejor está respondiendo.<br><br>
-      Hay una cuenta de Meta Ads creada (cuenta publicitaria) <b>sin ninguna campaña activa</b> — con un presupuesto mínimo (ej. boostear el mejor post orgánico del mes) se podría extender el alcance sin armar campañas complejas desde cero.
+      En los últimos 28 días: ${fmt(fb.views)} vistas, ${fmt(fb.page_visits)} visitas a la página y <b>${fmt(fb.interactions)} interacciones</b>.<br><br>
+      <b>Acción concreta:</b> sumar 1 o 2 posteos por semana con pregunta o encuesta y probar video corto (${fmt(fb.video_3s_views)} reproducciones de 3 segundos en el período).
     ` : 'Todavía no hay datos guardados — corré la tarea semanal para tener números reales acá.')}
 
     ${card('Google Business Profile', gbp ? 'Datos al '+esc(gbp.updated) : 'Sin datos', '#db2777', (moreno||caba) ? `
@@ -1089,8 +1118,8 @@ async function renderMejoras(){
       <b>Acción concreta:</b> iniciar sesión una sola vez manualmente (nadie más puede hacerlo por vos) — apenas quede logueada, la corrida semanal del próximo lunes va a empezar a traer vistas de página, impresiones, reacciones y el post con más alcance, datos que hoy son 100% invisibles.
     ` : (li ? `Analíticas disponibles — seguir monitoreando la tendencia en la pestaña LinkedIn.` : 'Todavía no hay datos guardados.'))}
 
-    ${card('Email · Brevo', 'En vivo', '#0f9d6b', `
-      Este canal ya trae datos reales en vivo cada vez que abrís la pestaña <b>Email (Brevo)</b> (no depende de una tarea semanal). Revisá ahí la tasa de apertura media y compará campaña a campaña — si ves aperturas cayendo, suele ser señal de que la lista necesita limpieza (suscriptores inactivos) o que el asunto del mail no está funcionando.
+    ${card('Email · Brevo', 'Prioridad media', '#0f9d6b', `
+      Revisá en la pestaña <b>Email (Brevo)</b> la tasa de apertura media y compará campaña a campaña — si ves aperturas cayendo, suele ser señal de que la lista necesita limpieza (suscriptores inactivos) o que el asunto del mail no está funcionando.
     `)}
 
     <div class="card callout" style="border-left-color:#0f9d6b">
